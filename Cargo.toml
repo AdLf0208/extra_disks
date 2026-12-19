@@ -7,10 +7,10 @@
 #
 # Cargo's name and version are not the mod's identity: horizon-mod.toml is.
 name = "extradisks"
-version = "0.2.1"
+version = "0.2.22"
 edition = "2024"
 license = "Apache-2.0"
-description = "Extra Disks for Horizon: the 1024k item storage block and disk"
+description = "Extra Disks for Horizon: the item and fluid storage blocks, disks, parts and processors"
 publish = false
 
 [dependencies]

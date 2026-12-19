@@ -1,12 +1,13 @@
 id = "extradisks"
 name = "Extra Disks"
-version = "0.2.1"
-description = """A port of Extra Disks for Horizon: the 1024k item storage, as a block that holds
-1,048,576 items in up to 256 resources and as a portable disk that carries the same storage in its
-item component. Upstream both are a Refined Storage network node with a GUI; this port has no
-network and no screen, so the block is used by right-click and the /extradisks commands, and the
-disk by /extradisks disk. The other rungs and the fluid, chemical and part families are not ported
-yet."""
+version = "0.2.22"
+description = """A port of Extra Disks for Horizon: the 256k, 1024k, 4096k, 16384k, 65536k, 262144k and 1048576k item storages, each as a
+block holding 262,144, 1,048,576, 4,194,304, 16,777,216, 67,108,864, 268,435,456 or 1,073,741,824 items in up to 256 resources and as a
+portable disk carrying the same storage in its item component, plus the creative infinite rung, whose storage has no capacity limit,
+and the fluid rungs (16384b, 16,384,000 mB, 65536b, 65,536,000 mB, 262144b, 262,144,000 mB, 1048576b, 1,048,576,000 mB and infinite, with no capacity limit) as fluid storage blocks with the game's fluid capability and fluid storage disks, plus their five inert storage part items, the advanced machine casing block with the advanced storage housing item, and the two withering processor items. Upstream both are a Refined Storage
+network node with a GUI; this port has no network and no screen, so the block is used by
+right-click and the /extradisks commands, and the disk by /extradisks disk. The remaining storage parts,
+the chemical family and the other part families are not ported yet."""
 authors = ["MelanX", "AdLf0208"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,
 # beside data/ and assets/. The id is the resource namespace and the only identity: Cargo's
@@ -22,5 +23,5 @@ capabilities = ["registries"]
 
 [native]
 game = "26.3"
-horizon = "0a875da91dbb0fdcb7ba8c42c11341aa229af51a"
+horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

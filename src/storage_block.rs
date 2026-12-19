@@ -13,18 +13,44 @@
 //! the resource identity and the encoding are [`crate::runtime`]'s; this module
 //! only moves them in and out of the game.
 
+use std::sync::OnceLock;
+
 use mod_api::{
-    BlockClick, BlockKey, Hand, Host, ItemStack, LevelRef, PlayerRef, ServerHost, Tag, Text,
+    AnalogOutputEvent, BlockClick, BlockDropsEvent, BlockKey, BlockPart, Compound, Hand,
+    HasAnalogOutputEvent, Host, ItemKey, ItemPart, ItemStack, LevelHost, LevelRef,
+    OnBlockPlacedByEvent, PlayerRef, ServerHost, Tag, Text,
 };
 
 use crate::codec;
-use crate::format::{self, grouped, summary};
-use crate::runtime::{Resource, Storage, Variant};
+use crate::format::grouped;
+use crate::runtime::{self, Resource, Storage, Variant};
 
 /// The saved compound key a storage block's contents live under.
 pub const SAVED_KEY: &str = "ExtradisksStorage";
+/// The block-state property the storage's comparator signal is published in.
+/// `analog_output` is handed only a `LevelHost`, which has no block-entity
+/// lookup (that is on `Host`), so the signal must travel in the state.
+pub const SIGNAL_KEY: &str = "signal";
+/// The block entity type id this mod declares in `register`; a carried payload is
+/// tagged with it so vanilla's placement loads it only into this block entity.
+pub const BE_TYPE_ID: &str = "extradisks:item_storage";
+/// The vanilla component a dropped block's saved data travels in: placement reads it
+/// back into the block entity (`BlockItem.updateCustomBlockEntityTag`).
+const BLOCK_ENTITY_DATA: &str = "minecraft:block_entity_data";
 /// The rungs this slice implements; everything else in the jar is a gap.
-const RUNGS: [Variant; 1] = [Variant::K1024];
+pub const RUNGS: [Variant; 8] = [
+    Variant::K256,
+    Variant::K1024,
+    Variant::K4096,
+    Variant::K16384,
+    Variant::K65536,
+    Variant::K262144,
+    Variant::K1048576,
+    Variant::Infinite,
+];
+/// The storage block items, resolved once in `register`: `block_drops` runs with a
+/// read-only level host that cannot name an item.
+static BLOCK_ITEMS: OnceLock<Vec<(Variant, ItemKey)>> = OnceLock::new();
 
 /// The block id at `pos`, none when it is not loaded.
 pub fn block_id_at(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> Option<String> {
@@ -43,13 +69,13 @@ pub fn rung_at(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> Option<Varian
 
 /// The storage a block entity's saved compound holds; empty when there is no
 /// block entity or no saved key.
-pub fn read(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> Storage {
+pub fn read(host: &dyn Host, level: LevelRef, pos: [i32; 3], rung: Variant) -> Storage {
     let saved = host
         .block_entity(level, pos)
         .and_then(|entity| entity.data(host))
         .map(|data| codec::saved_lines(Tag::from(&data).get(SAVED_KEY)))
         .unwrap_or_default();
-    Storage::parse(format::capacity(), &saved)
+    Storage::parse(runtime::capacity_for(rung), &saved)
 }
 
 /// Write a storage into a block entity's saved compound; an empty one keeps no
@@ -68,7 +94,21 @@ pub fn write(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], storage:
     }
     // A stale handle (the block went away mid-interaction) writes nothing; the
     // storage then simply did not move, which the caller's feedback states.
-    let _ = entity.replace_data(host, data);
+    if entity.replace_data(host, data).is_ok() {
+        publish_signal(host, level, pos, storage);
+    }
+}
+
+/// Publish a storage's comparator signal into the block's [`SIGNAL_KEY`]
+/// state property, which the state-only `analog_output` hook answers from.
+/// `set_block_property` uses `Level.setBlock`'s UPDATE_ALL, so a changed state
+/// tells comparators beside the block to read again.
+fn publish_signal(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], storage: &Storage) {
+    let signal = runtime::comparator_signal(storage.total(), storage.capacity()).to_string();
+    if level.block_property(&*host, pos, SIGNAL_KEY).as_deref() == Some(signal.as_str()) {
+        return;
+    }
+    let _ = host.set_block_property(pos, SIGNAL_KEY, &signal);
 }
 
 /// The resource a stack is: its item and its components, without its count.
@@ -142,7 +182,7 @@ pub fn free_note(storage: &Storage) -> String {
 
 /// The hand slot a click came from: the selected hotbar slot for the main hand,
 /// 40 for the off hand.
-fn hand_slot(host: &dyn Host, player: PlayerRef, hand: Hand) -> Option<u32> {
+pub fn hand_slot(host: &dyn Host, player: PlayerRef, hand: Hand) -> Option<u32> {
     if matches!(hand, Hand::Off) {
         return Some(40);
     }
@@ -193,7 +233,7 @@ fn deposit(
     };
     let resource = resource_of(host, stack);
     let name = stack.item().id(host);
-    let mut storage = read(host, level, click.pos);
+    let mut storage = read(host, level, click.pos, rung);
     let accepted = storage.accepts(&resource);
     let took = storage.insert(resource.clone(), u64::from(stack.count()));
     if took == 0 {
@@ -253,7 +293,7 @@ fn withdraw(
     pos: [i32; 3],
     rung: Variant,
 ) {
-    let mut storage = read(host, level, pos);
+    let mut storage = read(host, level, pos, rung);
     let Some(entry) = storage.entries().first().cloned() else {
         tell(
             host,
@@ -293,49 +333,141 @@ fn withdraw(
     );
 }
 
-/// A player broke a storage block: the contents go to the breaker, so a filled
-/// block never turns into a plain block item and loses 1,048,576 items.
-///
-/// `/give` throws what the inventory cannot hold at the player's feet and keeps
-/// it theirs, so the break is normally never refused. It is refused when the
-/// breaker cannot be reached at all (a stale or dead player): then only what did
-/// go out is removed from the block, and the block stays, holding the rest.
-///
-/// Answers whether the break may go on.
-pub fn on_break(host: &mut dyn ServerHost, pos: [i32; 3]) -> bool {
-    let Some(player) = host.players().acting_player() else {
-        return true;
+/// Remember the item each storage block drops as: `block_drops` gets no game
+/// host, so it cannot resolve an item id itself.
+pub fn remember_items(items: &[(Variant, ItemKey)]) {
+    let _ = BLOCK_ITEMS.set(items.to_vec());
+}
+
+/// The item `rung`'s storage block drops as, once `register` resolved it.
+fn item_for(rung: Variant) -> Option<ItemKey> {
+    BLOCK_ITEMS
+        .get()?
+        .iter()
+        .find(|(stored, _)| *stored == rung)
+        .map(|(_, item)| *item)
+}
+
+/// A broken storage block's item carries its contents (upstream's
+/// `ExtraStorageBlockLootFunction`: the block item is a storage container). The
+/// engine has already built the drops and removed the block entity; its saved data
+/// is held through the event, so the drop is given the same
+/// `minecraft:block_entity_data` payload vanilla's placement applies.
+pub fn on_block_drops(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) {
+    let Some(rung) = level
+        .state_block(event.state)
+        .and_then(Variant::from_block_id)
+    else {
+        return;
     };
-    let Some(level) = player.level(host) else {
-        return true;
-    };
-    let Some(rung) = rung_at(host, level, pos) else {
-        return true;
-    };
-    let mut storage = read(host, level, pos);
-    if storage.is_empty() {
-        return true;
+    if !RUNGS.contains(&rung) {
+        return;
     }
-    let before = storage.clone();
-    for entry in before.entries() {
-        let given = give(host, player, &entry.resource, entry.amount);
-        if given < entry.amount {
-            storage.extract(&entry.resource, given);
+    let Some(item) = item_for(rung) else {
+        return;
+    };
+    let Some(entity) = event.block_entity else {
+        return;
+    };
+    let Some(saved) = level.block_entity_data(entity) else {
+        return;
+    };
+    let lines = codec::saved_lines(Tag::from(&saved).get(SAVED_KEY));
+    if lines.is_empty() {
+        // An empty block's item stays a plain item, as an empty storage is a
+        // plain stack.
+        return;
+    }
+    let mut payload = saved;
+    payload.insert("id".into(), Tag::String(BE_TYPE_ID.into()));
+    let mut patch = Compound::new();
+    patch.insert(BLOCK_ENTITY_DATA.into(), Tag::Compound(payload));
+    for drop in event.drops.iter_mut() {
+        if drop.stack.item() == item {
+            // A refused patch leaves the drop as it was; the storage then stays
+            // with the removed block entity and nothing can bring it back.
+            let _ = drop.stack.apply_components(&patch);
         }
     }
-    if storage == before {
-        return true;
+}
+
+/// A storage placed from an item is clamped to capacity: the carried payload is
+/// the item's to shape, so a doctored or cut-off one is trimmed like a loaded save.
+fn clamp_placed(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
+    let Some(rung) = rung_at(&*host, level, pos) else {
+        return;
+    };
+    let Some(entity) = host.block_entity(level, pos) else {
+        return;
+    };
+    let Some(data) = entity.data(&*host) else {
+        return;
+    };
+    let saved = codec::saved_lines(Tag::from(&data).get(SAVED_KEY));
+    let storage = Storage::parse(runtime::capacity_for(rung), &saved);
+    if storage.encode() != saved {
+        write(host, level, pos, &storage);
+    } else {
+        // The stored data is canonical, but the signal state a fresh placement
+        // starts from is the default: publish what the carried storage is.
+        publish_signal(host, level, pos, &storage);
     }
-    // Something (at least one item) could not be handed over.
-    write(host, level, pos, &storage);
-    tell(
-        host,
-        player,
-        format!(
-            "Extra Disks: the {} storage block could not give all of its contents, so it stays and keeps {}.",
-            rung.name(),
-            summary("its storage", &storage)
-        ),
-    );
-    false
+}
+
+/// The storage block itself: what comparators read from it.
+pub struct StorageBlockPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for StorageBlockPart {
+    /// Comparators read this block: its signal is in the state ([`SIGNAL_KEY`]).
+    fn has_analog_output(&self, _level: &dyn LevelHost, event: &mut HasAnalogOutputEvent) {
+        event.output = true;
+    }
+
+    /// The signal [`write`] published in the block's state; a state that does
+    /// not parse reads 0, and the game clamps anything else to 0..=15.
+    fn analog_output(&self, level: &dyn LevelHost, event: &mut AnalogOutputEvent) {
+        let signal = level
+            .state_property(event.state, SIGNAL_KEY)
+            .and_then(|value| value.parse::<i32>().ok())
+            .unwrap_or(0);
+        event.output = signal.clamp(0, 15);
+    }
+}
+
+/// The storage block's item: what a block placed from it keeps.
+pub struct StorageItemPart;
+
+#[mod_api::horizon_part]
+impl ItemPart for StorageItemPart {
+    /// Clamp the restored storage the moment the block exists, so a hostile or
+    /// cut-off payload cannot make it hold more than its capacity.
+    fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
+        let Some(player) = event.placer else {
+            return;
+        };
+        let Some(level) = player.level(&*host) else {
+            return;
+        };
+        clamp_placed(host, level, event.pos);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rungs this package serves. Each one needs a block declaration, a
+    /// block-entity entry, a block part and a disk item; the 4096k slice made
+    /// the plumbing a loop over this list, so the list is the slice.
+    #[test]
+    fn the_served_rungs_are_the_slices_blocks() {
+        let served: Vec<&str> = RUNGS.iter().map(|rung| rung.name()).collect();
+        assert_eq!(
+            served,
+            [
+                "256k", "1024k", "4096k", "16384k", "65536k", "262144k", "1048576k", "infinite"
+            ]
+        );
+    }
 }

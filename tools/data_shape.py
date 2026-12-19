@@ -16,12 +16,16 @@ The reference shape is the prepared 26.3 resources' own
     python3 tools/data_shape.py <package.hmod> [more.hmod]
     python3 tools/data_shape.py --data <dir> [more dirs/files]
 
-Exit 0 when every carried loot table is in the 26.3 dialect, 1 otherwise,
-printing each offender with the value it found.
+Exit 0 when every carried loot table is in the 26.3 dialect, every packed
+item model is bound by its item definition, the carried smelting recipe is
+the jar's smelting of the raw processor and the carried upgrade recipes are
+the jar's upgrades whose base list names this port's own containers, one per
+rung, 1 otherwise, printing each offender with the value it found.
 """
 from __future__ import annotations
 
 import json
+import re
 import sys
 import zipfile
 from pathlib import Path
@@ -84,6 +88,348 @@ def read(name: str) -> list[tuple[str, str]]:
     return found
 
 
+def check_item_models(archive: zipfile.ZipFile, label: str, bad: list[str]) -> None:
+    """Every packed item model is bound by its 26.3 `items/` definition.
+
+    Since 1.21.4 an item's model is resolved from `assets/<ns>/items/<name>.json`,
+    not from `models/item/` alone: a model without that definition renders as the
+    missing model (the 4096k block and disk shipped that way in 0.2.4). Each
+    definition must also name a model the package actually holds.
+    """
+    names = set(archive.namelist())
+    models = sorted(n for n in names
+                    if re.fullmatch(r"assets/[^/]+/models/item/[^/]+\.json", n))
+    bound = 0
+    for model in models:
+        _, namespace, _, _, file = model.split("/")
+        definition = f"assets/{namespace}/items/{file}"
+        if definition not in names:
+            bad.append(f"{label}:{model}: no item definition {definition}")
+            continue
+        try:
+            parsed = json.loads(archive.read(definition))
+        except json.JSONDecodeError as error:
+            bad.append(f"{label}:{definition}: not JSON ({error})")
+            continue
+        named = parsed.get("model", {}).get("model") if isinstance(parsed, dict) else None
+        wanted = (f"assets/{namespace}/models/{named.split(':', 1)[1]}.json"
+                  if isinstance(named, str) and ":" in named else None)
+        if wanted is None or wanted not in names:
+            bad.append(f"{label}:{definition}: names {named!r}, not a packed model")
+            continue
+        bound += 1
+    print(f"  ok   {label}: {bound} item model(s) bound by their item definitions")
+
+
+# The storage parts the jar carries for each ladder (`assets/extradisks/models/
+# item/<name>_<family>_storage_part.json`). They are inert crafting components
+# upstream - Refined Storage's storage part items - so the rule this checks is
+# that each is an ordinary stackable item: declared, modelled, textured, named
+# and in the creative tab, and carrying no components (a part is not a disk).
+PARTS = {
+    "fluid": ("16384b", "65536b", "262144b", "1048576b", "infinite"),
+    "item": ("256k", "1024k", "4096k", "16384k", "65536k", "262144k",
+             "1048576k", "infinite"),
+}
+
+
+def check_parts(archive: zipfile.ZipFile, label: str, bad: list[str], family: str) -> None:
+    """Every storage part of one ladder is carried as an inert, component-free item."""
+    before = len(bad)
+    names = set(archive.namelist())
+    try:
+        tab = json.loads(archive.read("data/extradisks/horizon/creative_tab/extradisks.json"))
+        listed = set(tab.get("items") or [])
+    except (KeyError, json.JSONDecodeError):
+        listed = set()
+    try:
+        lang = json.loads(archive.read("assets/extradisks/lang/en_us.json"))
+    except (KeyError, json.JSONDecodeError):
+        lang = {}
+    carried = 0
+    for part in PARTS[family]:
+        item = f"extradisks:{part}_{family}_storage_part"
+        declaration = f"data/extradisks/horizon/item/{part}_{family}_storage_part.json"
+        model = f"assets/extradisks/models/item/{part}_{family}_storage_part.json"
+        texture = f"assets/extradisks/textures/item/{part}_{family}_storage_part.png"
+        if declaration not in names:
+            bad.append(f"{label}:{declaration}: the part is not declared")
+            continue
+        parsed = json.loads(archive.read(declaration))
+        if parsed.get("components"):
+            bad.append(f"{label}:{declaration}: a part carries components: {parsed['components']}")
+        if model not in names:
+            bad.append(f"{label}:{model}: no item model")
+        else:
+            layer = json.loads(archive.read(model)).get("textures", {}).get("layer0")
+            wanted = f"extradisks:item/{part}_{family}_storage_part"
+            if layer != wanted:
+                bad.append(f"{label}:{model}: layer0 is {layer!r}, expected {wanted!r}")
+            if texture not in names:
+                bad.append(f"{label}:{texture}: the texture the model names is not packed")
+        if item not in listed:
+            bad.append(f"{label}:the creative tab does not list {item}")
+        key = f"item.extradisks.{part}_{family}_storage_part"
+        if key not in lang:
+            bad.append(f"{label}:{key}: no lang line")
+        carried += 1
+    if len(bad) == before:
+        print(f"  ok   {label}: {carried} {family} storage part(s) carried as inert items")
+
+
+
+# The jar's two non-storage members (`Registration.ADVANCED_MACHINE_CASING_BLOCK`
+# and `ADVANCED_STORAGE_HOUSING`): a plain decorative block and a plain item.
+# Upstream both are Refined Storage's crafting components, so the rule is that
+# each is ordinary content - declared, modelled, textured, named and in the
+# creative tab - and the casing carries a 26.3 loot table of its own.
+FURNITURE = (
+    ("block", "advanced_machine_casing"),
+    ("item", "advanced_storage_housing"),
+)
+
+
+def check_furniture(archive: zipfile.ZipFile, label: str, bad: list[str]) -> None:
+    """The casing and housing are carried as ordinary, non-storage content."""
+    before = len(bad)
+    names = set(archive.namelist())
+    try:
+        tab = json.loads(archive.read("data/extradisks/horizon/creative_tab/extradisks.json"))
+        listed = set(tab.get("items") or [])
+    except (KeyError, json.JSONDecodeError):
+        listed = set()
+    try:
+        lang = json.loads(archive.read("assets/extradisks/lang/en_us.json"))
+    except (KeyError, json.JSONDecodeError):
+        lang = {}
+    carried = 0
+    for kind, name in FURNITURE:
+        folder = "block" if kind == "block" else "item"
+        declaration = f"data/extradisks/horizon/{kind}/{name}.json"
+        model = f"assets/extradisks/models/{folder}/{name}.json"
+        item_model = f"assets/extradisks/models/item/{name}.json"
+        texture = f"assets/extradisks/textures/{folder}/{name}.png"
+        if declaration not in names:
+            bad.append(f"{label}:{declaration}: the {kind} is not declared")
+            continue
+        if kind == "block":
+            blockstate = f"assets/extradisks/blockstates/{name}.json"
+            if blockstate not in names:
+                bad.append(f"{label}:{blockstate}: no blockstate")
+            else:
+                variants = json.loads(archive.read(blockstate)).get("variants") or {}
+                named = {v.get("model") for v in variants.values() if isinstance(v, dict)}
+                wanted = {f"extradisks:{folder}/{name}"}
+                if not wanted <= named:
+                    bad.append(f"{label}:{blockstate}: names {sorted(named)}, not {sorted(wanted)}")
+            loot = f"data/extradisks/loot_table/blocks/{name}.json"
+            if loot not in names:
+                bad.append(f"{label}:{loot}: no loot table")
+        if model not in names:
+            bad.append(f"{label}:{model}: no model")
+        if item_model not in names:
+            bad.append(f"{label}:{item_model}: no item model")
+        if texture not in names:
+            bad.append(f"{label}:{texture}: the texture is not packed")
+        if f"extradisks:{name}" not in listed:
+            bad.append(f"{label}:the creative tab does not list extradisks:{name}")
+        key = f"{kind}.extradisks.{name}"
+        if key not in lang:
+            bad.append(f"{label}:{key}: no lang line")
+        carried += 1
+    if len(bad) == before:
+        print(f"  ok   {label}: {carried} casing/housing member(s) carried as non-storage content")
+
+
+# The jar's two processor items (`assets/extradisks/models/item/<name>.json`):
+# upstream they are crafting components (the raw one is assembled from Refined
+# Storage's parts, the other smelts from it), so the rule is that each is an
+# ordinary stackable item - declared, modelled, textured, named and in the
+# creative tab - and carries no components.
+PROCESSORS = ("raw_withering_processor", "withering_processor")
+
+
+def check_processors(archive: zipfile.ZipFile, label: str, bad: list[str]) -> None:
+    """The processors are carried as inert, component-free items."""
+    before = len(bad)
+    names = set(archive.namelist())
+    try:
+        tab = json.loads(archive.read("data/extradisks/horizon/creative_tab/extradisks.json"))
+        listed = set(tab.get("items") or [])
+    except (KeyError, json.JSONDecodeError):
+        listed = set()
+    try:
+        lang = json.loads(archive.read("assets/extradisks/lang/en_us.json"))
+    except (KeyError, json.JSONDecodeError):
+        lang = {}
+    carried = 0
+    for processor in PROCESSORS:
+        item = f"extradisks:{processor}"
+        declaration = f"data/extradisks/horizon/item/{processor}.json"
+        model = f"assets/extradisks/models/item/{processor}.json"
+        texture = f"assets/extradisks/textures/item/{processor}.png"
+        if declaration not in names:
+            bad.append(f"{label}:{declaration}: the processor is not declared")
+            continue
+        parsed = json.loads(archive.read(declaration))
+        if parsed.get("components"):
+            bad.append(f"{label}:{declaration}: a processor carries components: {parsed['components']}")
+        if model not in names:
+            bad.append(f"{label}:{model}: no item model")
+        else:
+            layer = json.loads(archive.read(model)).get("textures", {}).get("layer0")
+            wanted = f"extradisks:item/{processor}"
+            if layer != wanted:
+                bad.append(f"{label}:{model}: layer0 is {layer!r}, expected {wanted!r}")
+            if texture not in names:
+                bad.append(f"{label}:{texture}: the texture the model names is not packed")
+        if item not in listed:
+            bad.append(f"{label}:the creative tab does not list {item}")
+        key = f"item.extradisks.{processor}"
+        if key not in lang:
+            bad.append(f"{label}:{key}: no lang line")
+        carried += 1
+    if len(bad) == before:
+        print(f"  ok   {label}: {carried} processor(s) carried as inert items")
+
+
+# The jar's only recipe that needs no `refinedstorage:` item and no custom
+# recipe type: the raw withering processor smelts into the withering
+# processor (`data/extradisks/recipe/withering_processor.json`, cookingtime
+# 200, experience 0.5). The rule is that the packed recipe IS that one - the
+# port's own ingredient in, its own result out - and nothing else under
+# `recipe/` is carried, because every other jar recipe needs Refined
+# Storage's items or its tags.
+SMELTING = {
+    "file": "data/extradisks/recipe/withering_processor.json",
+    "type": "minecraft:smelting",
+    "ingredient": "extradisks:raw_withering_processor",
+    "result": "extradisks:withering_processor",
+    "count": 1,
+    "cookingtime": 200,
+    "experience": 0.5,
+}
+
+
+def check_recipes(archive: zipfile.ZipFile, label: str, bad: list[str]) -> None:
+    """The one carried smelting recipe is the jar's smelting of the raw processor."""
+    before = len(bad)
+    names = set(archive.namelist())
+    path = SMELTING["file"]
+    recipes = sorted(n for n in names
+                     if n.startswith("data/extradisks/recipe/")
+                     and "/storage_upgrade/" not in n)
+    if recipes != [path]:
+        bad.append(f"{label}: carried recipes are {recipes}, expected only {path}")
+    if path not in names:
+        bad.append(f"{label}:{path}: the recipe is not carried")
+        return
+    try:
+        recipe = json.loads(archive.read(path))
+    except json.JSONDecodeError as error:
+        bad.append(f"{label}:{path}: not JSON ({error})")
+        return
+    for key in ("type", "cookingtime", "experience"):
+        if recipe.get(key) != SMELTING[key]:
+            bad.append(f"{label}:{path}: {key} is {recipe.get(key)!r}, expected {SMELTING[key]!r}")
+    ingredient = recipe.get("ingredient")
+    if isinstance(ingredient, dict):
+        ingredient = ingredient.get("item")
+    if ingredient != SMELTING["ingredient"]:
+        bad.append(
+            f"{label}:{path}: ingredient is {ingredient!r}, expected {SMELTING['ingredient']!r}"
+        )
+    result = recipe.get("result") or {}
+    got = (result.get("id"), result.get("count", 1))
+    want = (SMELTING["result"], SMELTING["count"])
+    if got != want:
+        bad.append(f"{label}:{path}: result is {got!r}, expected {want!r}")
+    for item in (SMELTING["ingredient"], SMELTING["result"]):
+        declaration = f"data/extradisks/horizon/item/{item.split(':', 1)[1]}.json"
+        if declaration not in names:
+            bad.append(f"{label}:{path}: {item} is not declared ({declaration})")
+    if len(bad) == before:
+        print(
+            f"  ok   {label}: the smelting recipe is carried "
+            f"({SMELTING['ingredient']} -> {SMELTING['result']})"
+        )
+
+
+# The jar's storage-upgrade recipes whose base alternatives include one of this
+# port's own containers: the 1024k … infinite item block upgrades, and the
+# 65536b … infinite fluid block and fluid disk upgrades
+# (`data/extradisks/recipe/storage_upgrade/<rung>_<family>_storage_<kind>_upgrade.json`).
+# Each is the jar's own `extradisks:upgrade_recipe` - one storage part plus one
+# base container in, the upgraded container out - so the rule is that each is
+# carried once, names its own part and result, and lists at least one base
+# alternative this port has (the `refinedstorage:` ones can never match here).
+UPGRADES = tuple(
+    (rung, family, kind)
+    for family, kind, rungs in (
+        ("item", "block", ("1024k", "4096k", "16384k", "65536k",
+                           "262144k", "1048576k", "infinite")),
+        ("fluid", "block", ("65536b", "262144b", "1048576b", "infinite")),
+        ("fluid", "disk", ("65536b", "262144b", "1048576b", "infinite")),
+    )
+    for rung in rungs
+)
+
+
+def check_upgrades(archive: zipfile.ZipFile, label: str, bad: list[str]) -> None:
+    """Every carried upgrade recipe is the jar's, one per rung, naming our items."""
+    before = len(bad)
+    names = set(archive.namelist())
+    carried = 0
+    for rung, family, kind in UPGRADES:
+        path = (f"data/extradisks/recipe/storage_upgrade/"
+                f"{rung}_{family}_storage_{kind}_upgrade.json")
+        if path not in names:
+            bad.append(f"{label}:{path}: the upgrade recipe is not carried")
+            continue
+        try:
+            recipe = json.loads(archive.read(path))
+        except json.JSONDecodeError as error:
+            bad.append(f"{label}:{path}: not JSON ({error})")
+            continue
+        if recipe.get("type") != "extradisks:upgrade_recipe":
+            bad.append(f"{label}:{path}: type is {recipe.get('type')!r}")
+        part = (recipe.get("storage_part") or {}).get("item")
+        want_part = f"extradisks:{rung}_{family}_storage_part"
+        if part != want_part:
+            bad.append(f"{label}:{path}: storage_part is {part!r}, expected {want_part!r}")
+        result = recipe.get("result") or {}
+        want_result = f"extradisks:{rung}_{family}_storage_{kind}"
+        if result.get("id") != want_result:
+            bad.append(f"{label}:{path}: result is {result.get('id')!r}, expected {want_result!r}")
+        if result.get("count", 1) != 1:
+            bad.append(f"{label}:{path}: result count is {result.get('count')!r}, expected 1")
+        bases = [entry.get("item") for entry in recipe.get("base_disk") or []
+                 if isinstance(entry, dict)]
+        ours = [base for base in bases if base and base.startswith("extradisks:")]
+        if not ours:
+            bad.append(f"{label}:{path}: no base alternative of this port's: {bases}")
+        for base in ours:
+            name = base.split(":", 1)[1]
+            if not any(f"data/extradisks/horizon/{folder}/{name}.json" in names
+                       for folder in ("block", "item")):
+                bad.append(f"{label}:{path}: the base {base} is not declared")
+        declarations = {
+            want_part: f"data/extradisks/horizon/item/{want_part.split(':', 1)[1]}.json",
+            want_result: (f"data/extradisks/horizon/{'block' if kind == 'block' else 'item'}/"
+                          f"{want_result.split(':', 1)[1]}.json"),
+        }
+        for item, declaration in declarations.items():
+            if declaration not in names:
+                bad.append(f"{label}:{path}: {item} is not declared ({declaration})")
+        carried += 1
+    packed = sorted(n for n in names if n.startswith("data/extradisks/recipe/storage_upgrade/"))
+    if len(packed) != len(UPGRADES):
+        bad.append(f"{label}: {len(packed)} upgrade recipe file(s) packed, expected {len(UPGRADES)}")
+    if len(bad) == before:
+        print(f"  ok   {label}: {carried} upgrade recipe(s) carried "
+              "(base container + storage part -> the upgraded container)")
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__.splitlines()[-1], file=sys.stderr)
@@ -92,6 +438,15 @@ def main(argv: list[str]) -> int:
     bad: list[str] = []
     checked = 0
     for target in targets:
+        if target.endswith(".hmod"):
+            with zipfile.ZipFile(target) as archive:
+                check_item_models(archive, Path(target).name, bad)
+                check_parts(archive, Path(target).name, bad, "fluid")
+                check_parts(archive, Path(target).name, bad, "item")
+                check_furniture(archive, Path(target).name, bad)
+                check_processors(archive, Path(target).name, bad)
+                check_recipes(archive, Path(target).name, bad)
+                check_upgrades(archive, Path(target).name, bad)
         for name, text in read(target):
             try:
                 parsed = json.loads(text)

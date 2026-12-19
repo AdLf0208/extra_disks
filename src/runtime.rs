@@ -102,6 +102,12 @@ impl Variant {
         format!("extradisks:{}_item_storage_disk", self.name())
     }
 
+    /// The rung's storage part id (`extradisks:1024k_item_storage_part`): the
+    /// inert crafting component the jar carries for every rung, never a disk.
+    pub fn part_id(self) -> String {
+        format!("extradisks:{}_item_storage_part", self.name())
+    }
+
     /// The rung a storage block id stands for.
     pub fn from_block_id(id: &str) -> Option<Variant> {
         let name = id
@@ -117,6 +123,238 @@ impl Variant {
             .strip_suffix("_item_storage_disk")?;
         Variant::from_name(name)
     }
+}
+
+/// The capacity a storage of `rung` is cut to: the rung's own capacity, or the
+/// whole addressable range for the creative rung, whose upstream capacity is
+/// null (a storage still needs one number).
+pub fn capacity_for(rung: Variant) -> u64 {
+    rung.capacity().unwrap_or(u64::MAX)
+}
+
+/// One rung of Extra Disks' fluid ladder (`ExtraFluidStorageVariant`), in
+/// upstream order. The ladder is separate from the item one: its rungs are
+/// named in buckets (`16384b`) and its capacity is `buckets × 1000` mB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FluidVariant {
+    /// 16384b (16,384 buckets).
+    B16384,
+    /// 65536b (65,536 buckets).
+    B65536,
+    /// 262144b (262,144 buckets).
+    B262144,
+    /// 1048576b (1,048,576 buckets).
+    B1048576,
+    /// The creative fluid rung: no capacity at all (`TIER_9_FLUID(null)`).
+    Infinite,
+}
+
+impl FluidVariant {
+    /// Every fluid rung, in upstream order.
+    pub const ALL: [FluidVariant; 5] = [
+        FluidVariant::B16384,
+        FluidVariant::B65536,
+        FluidVariant::B262144,
+        FluidVariant::B1048576,
+        FluidVariant::Infinite,
+    ];
+
+    /// The rung's own name, as upstream's `getName`/`getSerializedName` give it.
+    pub fn name(self) -> &'static str {
+        match self {
+            FluidVariant::B16384 => "16384b",
+            FluidVariant::B65536 => "65536b",
+            FluidVariant::B262144 => "262144b",
+            FluidVariant::B1048576 => "1048576b",
+            FluidVariant::Infinite => "infinite",
+        }
+    }
+
+    /// The rung a name stands for, none for anything else.
+    pub fn from_name(name: &str) -> Option<FluidVariant> {
+        FluidVariant::ALL
+            .into_iter()
+            .find(|rung| rung.name() == name)
+    }
+
+    /// The capacity in millibuckets: upstream's bucket count × 1000
+    /// (`getCapacity`); none for the creative rung, which upstream leaves
+    /// unlimited.
+    pub fn capacity(self) -> Option<u64> {
+        match self {
+            FluidVariant::B16384 => Some(16_384_000),
+            FluidVariant::B65536 => Some(65_536_000),
+            FluidVariant::B262144 => Some(262_144_000),
+            FluidVariant::B1048576 => Some(1_048_576_000),
+            FluidVariant::Infinite => None,
+        }
+    }
+
+    /// The rung's fluid storage block id
+    /// (`extradisks:16384b_fluid_storage_block`).
+    pub fn block_id(self) -> String {
+        format!("extradisks:{}_fluid_storage_block", self.name())
+    }
+
+    /// The rung's fluid storage disk id
+    /// (`extradisks:16384b_fluid_storage_disk`).
+    pub fn disk_id(self) -> String {
+        format!("extradisks:{}_fluid_storage_disk", self.name())
+    }
+
+    /// The rung's fluid storage part id
+    /// (`extradisks:16384b_fluid_storage_part`): the inert crafting component
+    /// the jar carries for every rung, never a disk.
+    pub fn part_id(self) -> String {
+        format!("extradisks:{}_fluid_storage_part", self.name())
+    }
+
+    /// The rung a fluid storage block id stands for.
+    pub fn from_block_id(id: &str) -> Option<FluidVariant> {
+        let name = id
+            .strip_prefix("extradisks:")?
+            .strip_suffix("_fluid_storage_block")?;
+        FluidVariant::from_name(name)
+    }
+
+    /// The rung a fluid storage disk id stands for.
+    pub fn from_disk_id(id: &str) -> Option<FluidVariant> {
+        let name = id
+            .strip_prefix("extradisks:")?
+            .strip_suffix("_fluid_storage_disk")?;
+        FluidVariant::from_name(name)
+    }
+}
+
+/// The capacity a fluid storage of `rung` is cut to: the rung's own capacity,
+/// or the whole addressable range for the creative rung, whose upstream
+/// capacity is null (a storage still needs one number).
+pub fn fluid_capacity_for(rung: FluidVariant) -> u64 {
+    rung.capacity().unwrap_or(u64::MAX)
+}
+
+/// The jar's five chemical storage part ids (`65536b_chemical_storage_part` …
+/// `infinite_chemical_storage_part`). Upstream they are Refined Storage's
+/// crafting components; the chemical ladder itself has no storage here - the
+/// pin knows no chemical resource - so there is no chemical variant, only these
+/// inert part ids.
+pub fn chemical_part_ids() -> [String; 5] {
+    ["65536b", "262144b", "1048576b", "8388608b", "infinite"]
+        .map(|rung| format!("extradisks:{rung}_chemical_storage_part"))
+}
+
+/// The jar's machine casing block id. Upstream it is a plain decorative
+/// block (`Registration.ADVANCED_MACHINE_CASING_BLOCK`) that the storage block
+/// items return as their container item - never storage itself.
+pub fn casing_id() -> &'static str {
+    "extradisks:advanced_machine_casing"
+}
+
+/// The jar's storage housing item id. Upstream it is the item the storage
+/// disks return as their container item (`Registration.ADVANCED_STORAGE_HOUSING`)
+/// - never a disk.
+pub fn housing_id() -> &'static str {
+    "extradisks:advanced_storage_housing"
+}
+
+/// The jar's raw withering processor item id. Upstream it is a crafting
+/// component (`Registration.RAW_WITHERING_PROCESSOR`) - never storage.
+pub fn raw_processor_id() -> &'static str {
+    "extradisks:raw_withering_processor"
+}
+
+/// The jar's withering processor item id. Upstream it is what the raw one
+/// smelts into (`Registration.WITHERING_PROCESSOR`) - never storage.
+pub fn withering_processor_id() -> &'static str {
+    "extradisks:withering_processor"
+}
+
+/// One carried cooking recipe, as its data file declares it: the recipe type,
+/// the one item it accepts, what that cooks into, and the time and experience
+/// the jar's JSON gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SmeltingRecipe {
+    /// The `minecraft:` recipe type id the data file declares.
+    pub recipe_type: &'static str,
+    /// The one item the recipe accepts.
+    pub ingredient: &'static str,
+    /// What one ingredient cooks into.
+    pub result: &'static str,
+    /// How many of the result one cook makes.
+    pub result_count: u32,
+    /// The cook time in ticks (`cookingtime`).
+    pub cooking_ticks: u32,
+    /// The experience one cook is worth (`experience`).
+    pub experience: f64,
+}
+
+/// The jar's one carried cooking recipe
+/// (`data/extradisks/recipe/withering_processor.json`): a plain
+/// `minecraft:smelting` of this port's own raw withering processor. It is the
+/// only jar recipe with no `refinedstorage:` ingredient and no custom recipe
+/// type.
+pub fn withering_smelting() -> SmeltingRecipe {
+    SmeltingRecipe {
+        recipe_type: "minecraft:smelting",
+        ingredient: raw_processor_id(),
+        result: withering_processor_id(),
+        result_count: 1,
+        cooking_ticks: 200,
+        experience: 0.5,
+    }
+}
+
+/// One decoded `extradisks:upgrade_recipe`: the base containers one of which it
+/// accepts, the storage part it consumes, and the upgraded container it makes.
+/// The jar's JSON is the only source. `base` holds alternatives: a plain item id,
+/// or a `#tag` kept for the round trip (a crafting handler has no tag lookup, so
+/// a tag entry never matches here - upstream's own behaviour when a mod is absent).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upgrade {
+    /// The base container alternatives, item ids or `#tag`s.
+    pub base: Vec<String>,
+    /// The storage part item id the recipe consumes.
+    pub part: String,
+    /// The upgraded container the recipe makes.
+    pub result: String,
+    /// How many of it one craft makes.
+    pub count: u32,
+}
+
+/// Which grid cells an upgrade consumes: the base container's and the storage
+/// part's, in cell order. Exactly one of each must be present, each at count
+/// one, and every other cell must be empty. A count above one is not an upgrade:
+/// the leftover stack would keep a copy of the storage the result moved.
+pub fn upgrade_cells(upgrade: &Upgrade, cells: &[Option<(String, u32)>]) -> Option<(usize, usize)> {
+    let mut base = None;
+    let mut part = None;
+    for (index, cell) in cells.iter().enumerate() {
+        let Some((id, count)) = cell else { continue };
+        if *count != 1 {
+            return None;
+        }
+        let base_match = upgrade
+            .base
+            .iter()
+            .any(|candidate| candidate == id && !candidate.starts_with('#'));
+        let slot = if base_match {
+            &mut base
+        } else if *id == upgrade.part {
+            &mut part
+        } else {
+            return None;
+        };
+        if slot.replace(index).is_some() {
+            return None;
+        }
+    }
+    Some((base?, part?))
+}
+
+/// The storage an upgraded container of `capacity` holds: the base's saved
+/// entries, merged and cut to the result's capacity (never trusted beyond it).
+pub fn upgrade_storage(capacity: u64, saved: &[String]) -> Vec<String> {
+    Storage::parse(capacity, saved).encode()
 }
 
 /// What one stored entry is: the item id and the resource's component key.
@@ -303,6 +541,29 @@ impl Storage {
         storage.set_entries(entries);
         storage
     }
+
+    /// `saved` in this storage's canonical form: parsed (capacity-trimmed,
+    /// merged, resource-bounded) and re-encoded. Equal to `saved` when it
+    /// already is canonical, which is what a placed block compares to decide
+    /// whether the storage an item carried needs rewriting.
+    pub fn canonical(capacity: u64, saved: &[String]) -> Vec<String> {
+        Storage::parse(capacity, saved).encode()
+    }
+}
+
+/// The comparator signal a storage of `total` items in `capacity` reads:
+/// vanilla's container formula
+/// (`AbstractContainerMenu.getRedstoneSignalFromContainer`), the fullness
+/// scaled to 1..=15 while anything is stored and 0 when empty, so a full
+/// storage answers 15 and a half-full one 8.
+pub fn comparator_signal(total: u64, capacity: u64) -> i32 {
+    if total == 0 || capacity == 0 {
+        return 0;
+    }
+    // u128 so an arbitrary capacity cannot overflow the scale; the result is
+    // at most 14 + 1.
+    let scaled = u128::from(total.min(capacity)) * 14 / u128::from(capacity);
+    i32::try_from(scaled + 1).unwrap_or(15)
 }
 
 /// One saved entry, or none when the line does not encode one.
@@ -347,6 +608,35 @@ mod tests {
     }
 
     #[test]
+    fn the_comparator_signal_is_vanillas_container_formula() {
+        assert_eq!(comparator_signal(0, CAPACITY_1024K), 0);
+        assert_eq!(comparator_signal(1, CAPACITY_1024K), 1);
+        assert_eq!(comparator_signal(CAPACITY_1024K / 2, CAPACITY_1024K), 8);
+        assert_eq!(comparator_signal(CAPACITY_1024K, CAPACITY_1024K), 15);
+        // An over-full total cannot read past 15.
+        assert_eq!(comparator_signal(CAPACITY_1024K + 1, CAPACITY_1024K), 15);
+        // No capacity has no signal.
+        assert_eq!(comparator_signal(5, 0), 0);
+    }
+
+    #[test]
+    fn the_comparator_signal_never_drops_as_a_storage_fills() {
+        let mut last = 0;
+        for total in (0..=CAPACITY_1024K).step_by(65_536) {
+            let got = comparator_signal(total, CAPACITY_1024K);
+            assert!(
+                got >= last,
+                "the signal dropped at {total}: {last} -> {got}"
+            );
+            assert!(
+                (0..=15).contains(&got),
+                "the signal left 0..=15 at {total}: {got}"
+            );
+            last = got;
+        }
+    }
+
+    #[test]
     fn the_ladder_is_the_upstream_ladder_with_an_unlimited_top_rung() {
         let ladder: Vec<(Option<u64>, &str)> = Variant::ALL
             .into_iter()
@@ -367,6 +657,213 @@ mod tests {
         );
         assert_eq!(Variant::from_name("512k"), None);
         assert_eq!(Variant::from_name(""), None);
+    }
+
+    #[test]
+    fn each_rung_reads_its_own_capacity() {
+        assert_eq!(capacity_for(Variant::K256), 262_144);
+        assert_eq!(capacity_for(Variant::K1024), CAPACITY_1024K);
+        assert_eq!(capacity_for(Variant::K4096), 4_194_304);
+        assert_eq!(capacity_for(Variant::K16384), 16_777_216);
+        assert_eq!(capacity_for(Variant::K65536), 67_108_864);
+        assert_eq!(capacity_for(Variant::K262144), 268_435_456);
+        assert_eq!(capacity_for(Variant::K1048576), 1_073_741_824);
+        // The creative rung has no upstream capacity; a storage still needs one.
+        assert_eq!(capacity_for(Variant::Infinite), u64::MAX);
+    }
+
+    #[test]
+    fn each_fluid_rung_reads_its_own_capacity() {
+        // Upstream `ExtraFluidStorageVariant.getCapacity` is buckets x 1000 mB.
+        assert_eq!(fluid_capacity_for(FluidVariant::B16384), 16_384_000);
+        assert_eq!(fluid_capacity_for(FluidVariant::B65536), 65_536_000);
+        assert_eq!(fluid_capacity_for(FluidVariant::B262144), 262_144_000);
+        assert_eq!(fluid_capacity_for(FluidVariant::B1048576), 1_048_576_000);
+        // The creative rung has no upstream capacity; a storage still needs one.
+        assert_eq!(fluid_capacity_for(FluidVariant::Infinite), u64::MAX);
+    }
+
+    #[test]
+    fn the_casing_and_housing_are_the_jars_and_are_never_storage() {
+        // The jar ships one decorative block (`advanced_machine_casing`) and one
+        // item (`advanced_storage_housing`) beside the ladder; upstream both are
+        // Refined Storage's crafting components. No id may resolve as a storage
+        // block or disk - those resolutions are what attach a storage part and a
+        // capability, and what the `/extradisks` commands dispatch on.
+        let casing = casing_id();
+        let housing = housing_id();
+        assert_eq!(casing, "extradisks:advanced_machine_casing");
+        assert_eq!(housing, "extradisks:advanced_storage_housing");
+        for id in [casing, housing] {
+            assert_eq!(
+                Variant::from_block_id(id),
+                None,
+                "{id} is not an item storage block"
+            );
+            assert_eq!(
+                Variant::from_disk_id(id),
+                None,
+                "{id} is not an item storage disk"
+            );
+            assert_eq!(
+                FluidVariant::from_block_id(id),
+                None,
+                "{id} is not a fluid storage block"
+            );
+            assert_eq!(
+                FluidVariant::from_disk_id(id),
+                None,
+                "{id} is not a fluid storage disk"
+            );
+        }
+    }
+
+    #[test]
+    fn the_processors_are_the_jars_and_are_never_storage() {
+        // The jar ships two processor items (`raw_withering_processor` and the
+        // `withering_processor` it smelts into); upstream both are crafting
+        // components. No id may resolve as a storage block or disk - those
+        // resolutions are what attach a storage part and a capability, and
+        // what the `/extradisks` commands dispatch on.
+        assert_eq!(raw_processor_id(), "extradisks:raw_withering_processor");
+        assert_eq!(withering_processor_id(), "extradisks:withering_processor");
+        for id in [raw_processor_id(), withering_processor_id()] {
+            assert_eq!(
+                Variant::from_block_id(id),
+                None,
+                "{id} is not an item storage block"
+            );
+            assert_eq!(
+                Variant::from_disk_id(id),
+                None,
+                "{id} is not an item storage disk"
+            );
+            assert_eq!(
+                FluidVariant::from_block_id(id),
+                None,
+                "{id} is not a fluid storage block"
+            );
+            assert_eq!(
+                FluidVariant::from_disk_id(id),
+                None,
+                "{id} is not a fluid storage disk"
+            );
+        }
+    }
+
+    #[test]
+    fn the_withering_processor_smelts_from_the_raw_one() {
+        // The jar's one recipe that needs nothing from `refinedstorage`:
+        // data/extradisks/recipe/withering_processor.json, a plain
+        // minecraft:smelting with cookingtime 200 and experience 0.5.
+        let recipe = withering_smelting();
+        assert_eq!(recipe.recipe_type, "minecraft:smelting");
+        assert_eq!(recipe.ingredient, raw_processor_id());
+        assert_eq!(recipe.ingredient, "extradisks:raw_withering_processor");
+        assert_eq!(recipe.result, withering_processor_id());
+        assert_eq!(recipe.result, "extradisks:withering_processor");
+        assert_eq!(recipe.result_count, 1);
+        assert_eq!(recipe.cooking_ticks, 200);
+        assert_eq!(recipe.experience, 0.5);
+        // Nothing cooks the smelted processor itself: the in-game
+        // differential feeds it to a furnace and expects it to stay put.
+        assert_ne!(recipe.result, recipe.ingredient);
+    }
+
+    #[test]
+    fn the_fluid_part_ids_are_the_jars_and_are_never_disks() {
+        // The jar carries one storage part per fluid rung
+        // (`assets/extradisks/models/item/<rung>_fluid_storage_part.json`); a
+        // part is a crafting component, so no part id may ever resolve as a
+        // disk - that resolution is what attaches the `ITEM_FLUIDS` handler and
+        // hands out a storage component.
+        let parts: Vec<String> = FluidVariant::ALL
+            .into_iter()
+            .map(FluidVariant::part_id)
+            .collect();
+        assert_eq!(
+            parts,
+            vec![
+                "extradisks:16384b_fluid_storage_part",
+                "extradisks:65536b_fluid_storage_part",
+                "extradisks:262144b_fluid_storage_part",
+                "extradisks:1048576b_fluid_storage_part",
+                "extradisks:infinite_fluid_storage_part",
+            ]
+        );
+        for (rung, part) in FluidVariant::ALL.into_iter().zip(&parts) {
+            assert_eq!(
+                FluidVariant::from_disk_id(part),
+                None,
+                "{part} is a part, not a disk"
+            );
+            assert_eq!(FluidVariant::from_disk_id(&rung.disk_id()), Some(rung));
+        }
+    }
+
+    #[test]
+    fn the_item_part_ids_are_the_jars_and_are_never_disks() {
+        // The jar carries one storage part per item rung
+        // (`assets/extradisks/models/item/<rung>_item_storage_part.json`); a
+        // part is a crafting component, so no part id may ever resolve as a
+        // disk - that resolution is what attaches the storage component and
+        // hands out a storage.
+        let parts: Vec<String> = Variant::ALL.into_iter().map(Variant::part_id).collect();
+        assert_eq!(
+            parts,
+            vec![
+                "extradisks:256k_item_storage_part",
+                "extradisks:1024k_item_storage_part",
+                "extradisks:4096k_item_storage_part",
+                "extradisks:16384k_item_storage_part",
+                "extradisks:65536k_item_storage_part",
+                "extradisks:262144k_item_storage_part",
+                "extradisks:1048576k_item_storage_part",
+                "extradisks:infinite_item_storage_part",
+            ]
+        );
+        for (rung, part) in Variant::ALL.into_iter().zip(&parts) {
+            assert_eq!(
+                Variant::from_disk_id(part),
+                None,
+                "{part} is a part, not a disk"
+            );
+            assert_eq!(Variant::from_disk_id(&rung.disk_id()), Some(rung));
+        }
+    }
+
+    #[test]
+    fn the_chemical_part_ids_are_the_jars_and_are_never_disks() {
+        // The jar carries one storage part per chemical rung
+        // (`assets/extradisks/models/item/<rung>_chemical_storage_part.json`);
+        // a part is a crafting component, so no part id may ever resolve as a
+        // disk - that resolution is what attaches a storage handler and hands
+        // out a storage component. The chemical ladder has no storage at this
+        // pin (the game knows no chemical resource), so only the two existing
+        // disk resolutions can be checked.
+        let parts = chemical_part_ids();
+        assert_eq!(
+            parts,
+            [
+                "extradisks:65536b_chemical_storage_part",
+                "extradisks:262144b_chemical_storage_part",
+                "extradisks:1048576b_chemical_storage_part",
+                "extradisks:8388608b_chemical_storage_part",
+                "extradisks:infinite_chemical_storage_part",
+            ]
+        );
+        for part in &parts {
+            assert_eq!(
+                Variant::from_disk_id(part),
+                None,
+                "{part} is a part, not an item disk"
+            );
+            assert_eq!(
+                FluidVariant::from_disk_id(part),
+                None,
+                "{part} is a part, not a fluid disk"
+            );
+        }
     }
 
     #[test]
@@ -560,6 +1057,35 @@ mod tests {
     }
 
     #[test]
+    fn a_canonical_save_is_left_alone() {
+        let saved = full().encode();
+        assert_eq!(Storage::canonical(CAPACITY_1024K, &saved), saved);
+    }
+
+    #[test]
+    fn an_over_capacity_save_is_cut_to_capacity() {
+        let saved = vec![format!("{}|minecraft:stone|", CAPACITY_1024K + 64)];
+        let canonical = Storage::canonical(CAPACITY_1024K, &saved);
+        assert_eq!(
+            canonical,
+            vec![format!("{CAPACITY_1024K}|minecraft:stone|")]
+        );
+    }
+
+    #[test]
+    fn a_duplicate_and_an_unreadable_line_leave_the_canonical_form() {
+        let saved = vec![
+            "10|minecraft:diamond|".to_owned(),
+            "5|minecraft:diamond|".to_owned(),
+            "not an entry".to_owned(),
+        ];
+        assert_eq!(
+            Storage::canonical(CAPACITY_1024K, &saved),
+            vec!["15|minecraft:diamond|".to_owned()]
+        );
+    }
+
+    #[test]
     fn a_component_key_may_contain_the_separator() {
         let resource = Resource::with_extra("minecraft:stone", "a|b|c");
         let mut storage = Storage::new(CAPACITY_1024K);
@@ -584,5 +1110,79 @@ mod tests {
         assert_eq!(storage.insert(stone(), 1), 0);
         assert_eq!(storage.free(), 0);
         assert!(storage.is_empty());
+    }
+
+    /// The jar's 1024k item block upgrade, decoded: several base alternatives
+    /// (one of them this port's own lower rung), one part, one result.
+    fn upgrade() -> Upgrade {
+        Upgrade {
+            base: vec![
+                "refinedstorage:64k_storage_block".to_owned(),
+                "#refinedstorage:disks/items/256k".to_owned(),
+                "extradisks:256k_item_storage_block".to_owned(),
+            ],
+            part: "extradisks:1024k_item_storage_part".to_owned(),
+            result: "extradisks:1024k_item_storage_block".to_owned(),
+            count: 1,
+        }
+    }
+
+    /// A grid of item ids at count one, `""` for an empty cell.
+    fn cells(items: &[&str]) -> Vec<Option<(String, u32)>> {
+        items
+            .iter()
+            .map(|item| (!item.is_empty()).then_some(((*item).to_owned(), 1)))
+            .collect()
+    }
+
+    #[test]
+    fn an_upgrade_needs_exactly_one_base_and_one_part() {
+        let upgrade = upgrade();
+        let base = "extradisks:256k_item_storage_block";
+        let part = "extradisks:1024k_item_storage_part";
+        assert_eq!(upgrade_cells(&upgrade, &cells(&[base, part])), Some((0, 1)));
+        assert_eq!(upgrade_cells(&upgrade, &cells(&[part, base])), Some((1, 0)));
+        assert_eq!(upgrade_cells(&upgrade, &cells(&[base, ""])), None);
+        assert_eq!(upgrade_cells(&upgrade, &cells(&[part, ""])), None);
+        let extra = cells(&[base, part, "minecraft:stone"]);
+        assert_eq!(upgrade_cells(&upgrade, &extra), None, "an extra item");
+        let two_bases = cells(&[base, base]);
+        assert_eq!(upgrade_cells(&upgrade, &two_bases), None, "two bases");
+        let tag = "#refinedstorage:disks/items/256k";
+        assert_eq!(
+            upgrade_cells(&upgrade, &cells(&[tag, part])),
+            None,
+            "a tag alternative never matches (no tag lookup here)"
+        );
+        assert_eq!(upgrade_cells(&upgrade, &[]), None);
+        let mut two = cells(&[base, part]);
+        two[0] = Some((base.to_owned(), 2));
+        assert_eq!(upgrade_cells(&upgrade, &two), None, "a stack of two");
+    }
+
+    #[test]
+    fn an_upgrade_carries_the_stored_resources_at_the_results_capacity() {
+        let saved = vec!["100|minecraft:stone|".to_owned()];
+        assert_eq!(
+            upgrade_storage(capacity_for(Variant::K1024), &saved),
+            saved,
+            "what fits the base fits the bigger result"
+        );
+        let doctored = vec!["2000000|minecraft:stone|".to_owned()];
+        assert_eq!(
+            upgrade_storage(capacity_for(Variant::K1024), &doctored),
+            vec!["1048576|minecraft:stone|".to_owned()],
+            "a doctored payload is cut to the result's capacity, not trusted"
+        );
+        let messy = vec![
+            "60|minecraft:stone|".to_owned(),
+            "40|minecraft:stone|".to_owned(),
+            "not an entry".to_owned(),
+        ];
+        assert_eq!(
+            upgrade_storage(capacity_for(Variant::K1024), &messy),
+            vec!["100|minecraft:stone|".to_owned()],
+            "duplicates merge and unreadable lines drop, as a loaded save keeps"
+        );
     }
 }
