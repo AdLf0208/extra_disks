@@ -11,6 +11,7 @@ use mod_api::{Component, Host, ItemStack, Tag};
 use crate::codec;
 use crate::format;
 use crate::runtime::{Storage, Variant};
+use crate::storage_block;
 
 /// The item component that carries a disk's contents (`component_types`).
 pub const COMPONENT: &str = "extradisks:storage";
@@ -40,12 +41,12 @@ impl Component for SavedStorage {
 
 /// The storage a disk carries; empty when it has no component (a freshly made
 /// or creative-given disk).
-pub fn read(stack: &ItemStack) -> Storage {
+pub fn read(stack: &ItemStack, rung: Variant) -> Storage {
     let saved = stack
         .get(&SavedStorage)
         .map(|tag| codec::saved_lines(Some(&tag)))
         .unwrap_or_default();
-    Storage::parse(format::capacity(), &saved)
+    Storage::parse(format::capacity(rung), &saved)
 }
 
 /// Write a storage into a disk's component; an empty disk loses the component
@@ -58,14 +59,15 @@ pub fn write(stack: &mut ItemStack, storage: &Storage) {
     }
 }
 
-/// Whether `stack` is this slice's disk.
-pub fn is_disk(host: &dyn Host, stack: &ItemStack) -> bool {
-    Variant::from_disk_id(&stack.item().id(host)) == Some(Variant::K1024)
+/// The rung of `stack` when it is one of the disks this slice implements.
+pub fn rung_of(host: &dyn Host, stack: &ItemStack) -> Option<Variant> {
+    let rung = Variant::from_disk_id(&stack.item().id(host))?;
+    storage_block::RUNGS.contains(&rung).then_some(rung)
 }
 
 /// One line about the held disk, at `storage`.
-pub fn describe(storage: &Storage) -> String {
-    format::summary("The held 1024k storage disk", storage)
+pub fn describe(rung: Variant, storage: &Storage) -> String {
+    format::summary(&format!("The held {} storage disk", rung.name()), storage)
 }
 
 /// One line about the block whose contents are being reported.
